@@ -233,19 +233,39 @@ The brief asks for at least one decision record; here are the four substantive n
 
 **Choice.** The retriever runs both a dense (semantic) search via FAISS and a sparse (keyword) search via BM25, then fuses the two ranked lists with Reciprocal Rank Fusion.
 
-**Why.** Compliance text is terminology-dense. Words like _PEP_, _EDD_, _MLRO_, _SDD_, and section references like _Section 4.1_ are rare, high-signal tokens. Dense embeddings tend to smooth them into nearby concepts and occasionally pull the wrong policy for a keyword-driven question. BM25 alone is the opposite failure mode: it misses paraphrases (`how often must we screen` vs `frequency of checks`). Hybrid + RRF gives both legs at the cost of one trivially cheap extra index (BM25 over 46 chunks is microseconds). RRF specifically works on ranks rather than raw scores, which means I never have to calibrate or normalize across two very different scoring scales.
+**Why:** Compliance documents use special terminology (PEP, EDD, MLRO, etc.) that are rare but important.
 
-### DR-2: Section-aligned chunking over fixed-window chunking
+- If I only searched by meaning (semantic search), the system might confuse these special terms with similar concepts and find the wrong policy.
+- If I only searched by exact keywords (BM25), I'd miss questions that use different words but mean the same thing (e.g., "how often must we screen?" vs "frequency of checks").
+- By combining both approaches, I get the best of both worlds. The two ranked lists are merged using a simple math formula that doesn't require me to tune different score systems against each other.
 
-**Choice.** Chunks are produced by splitting each markdown policy on `## ` headings, with `### ` sub-heading splits (and paragraph splits with overlap) only when a section exceeds ~300 words.
+### DR-2: Split documents by section, not by arbitrary word count
 
-**Why.** The default "split every 500 characters with 50-character overlap" pattern works for blog posts but fails for legal text. The provided policies are structured as numbered rules and the verification questions reference them by section number ("Policy 02, Section 3.1"). Cutting along section boundaries means each chunk is a self-contained rule, the citation we show the user IS the natural rule unit, and the LLM never has to stitch together a rule that was sliced mid-sentence. The downside — a few sections exceed the embedding model's effective context — is handled by the `###` / paragraph fallback for only the two sections where it actually matters.
+**What I chose:** Break each policy document at the section headings (`## ` and `### `), rather than cutting every 500 characters regardless of content.
+
+**Why:** Policies are written as numbered rules ("Policy 02, Section 3.1"), and people ask questions referencing those sections. If I cut a rule into pieces, the system would have to reassemble it, which is messy and error-prone. By respecting section boundaries, each piece is a complete rule—it makes sense on its own, and the citation I show to the user is exactly what they expect to read.
+
+- Some sections are longer than ideal, so I split the really long ones (over ~300 words) at sub-headings or paragraph breaks to keep pieces manageable.
+- This keeps citations clean and trustworthy.
 
 ### DR-3: Groq Llama 3.3 70B as the default LLM
 
-**Choice.** Default to `llama-3.3-70b-versatile` via Groq's free-tier API. Ollama-hosted Llama 3.1 8B is documented as the no-API-key fallback.
+**What I chose:** Use Groq's free API to run the Llama 3.3 70B language model as the main AI engine. Optionally allow Ollama (a local, offline model) as a fallback.
 
-**Why.** The model needed to be (a) free (For this assignment), (b) strong at multi-step reasoning so it can handle Q3 (PEP + risk score 72 → identify dual EDD triggers), (c) reliable at refusing out-of-context questions so it can handle Q5 (cryptocurrency wealth source is not covered), and (d) supports a server-enforced JSON output mode so calls are not wasted parsing prose. I considered Claude 3.5 Sonnet (best quality but paid, requires a key reviewers might not have), Gemini Flash (generous free tier but weaker refusal in informal testing), and Ollama-local 8B (fully offline but more prone to false-confidence). Groq's free tier passes all four constraints with sub-second per-call latency. The provider is switchable via a single env variable, so a reviewer who prefers another provider can swap with zero code changes.
+**Why:** The language model needs to:
+
+1. **Be free** – For the assignment I choosed a free option
+2. **Reason through complex scenarios** – like Q3 which requires checking multiple policies together
+3. **Know when to say "I don't know"** – like Q5, where cryptocurrency isn't covered in the policies (it shouldn't make up an answer)
+4. **Output clean, structured answers** – so the system doesn't waste time parsing messy text
+
+I considered other options:
+
+- Claude 3.5 Sonnet: Great quality but costs money and requires an API key reviewers might not have
+- Gemini Flash: Free but showed weaker refusal patterns in testing
+- Local Ollama: Fully offline but smaller models tend to hallucinate more
+
+Groq hits all four requirements, is fast, and is easy to swap for another provider just by changing one environment variable.
 
 ### DR-4: Citations assembled from chunk IDs, not from LLM free text
 
